@@ -1,0 +1,94 @@
+version: '3.8'
+services:
+  postgres:
+    image: postgres:15
+    environment:
+      POSTGRES_USER: vote_user
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: votedb
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  mongo:
+    image: mongo:6
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongodata:/data/db
+
+  vote-service:
+    build: ./services/vote-service
+    ports:
+      - "8081:8081"
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/votedb
+      SPRING_DATASOURCE_USERNAME: vote_user
+      SPRING_DATASOURCE_PASSWORD: password
+    depends_on:
+      - postgres
+  zookeeper:
+    image: bitnami/zookeeper:3.8
+    environment:
+      ALLOW_ANONYMOUS_LOGIN: "yes"
+    ports:
+      - "2181:2181"
+
+  kafka:
+    image: bitnami/kafka:3
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_LISTENERS: PLAINTEXT://:9092
+      ALLOW_PLAINTEXT_LISTENER: "yes"
+    ports:
+      - "9092:9092"
+    depends_on:
+      - zookeeper
+  auth-service:
+    build: ./services/auth-service
+    ports:
+      - "8080:8080"
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/authdb
+      SPRING_DATASOURCE_USERNAME: auth_user
+      SPRING_DATASOURCE_PASSWORD: password
+    depends_on:
+      - postgres
+  voter-service:
+    build: ./services/voter-service
+    ports:
+      - "8082:8082"
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/voterdb
+      SPRING_DATASOURCE_USERNAME: voter_user
+      SPRING_DATASOURCE_PASSWORD: password
+    depends_on:
+      - postgres
+  election-service:
+    build: ./services/election-service
+    ports:
+      - "8083:8083"
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/electiondb
+      SPRING_DATASOURCE_USERNAME: election_user
+      SPRING_DATASOURCE_PASSWORD: password
+    depends_on:
+      - postgres
+  fraud-service:
+    build: ./services/fraud-service
+    ports:
+      - "8090:8090"
+    depends_on:
+      - mongo
+  audit-service:
+    build: ./services/audit-service
+    ports:
+      - "8091:8091"
+    depends_on:
+      - mongo
+
+volumes:
+  pgdata:
+  mongodata:

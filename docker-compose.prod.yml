@@ -1,0 +1,85 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: postgres:15
+    restart: always
+    environment:
+      POSTGRES_USER: voting_user
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: votingdb
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  mongo:
+    image: mongo:6
+    restart: always
+    volumes:
+      - mongodata:/data/db
+
+  auth-service:
+    build: ./services/auth-service
+    restart: always
+    env_file: .env.prod
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/votingdb
+      SPRING_DATASOURCE_USERNAME: voting_user
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD}
+    depends_on:
+      - postgres
+
+  voter-service:
+    build: ./services/voter-service
+    restart: always
+    env_file: .env.prod
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/votingdb
+      SPRING_DATASOURCE_USERNAME: voting_user
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD}
+    depends_on:
+      - postgres
+
+  election-service:
+    build: ./services/election-service
+    restart: always
+    env_file: .env.prod
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/votingdb
+      SPRING_DATASOURCE_USERNAME: voting_user
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD}
+    depends_on:
+      - postgres
+
+  vote-service:
+    build: ./services/vote-service
+    restart: always
+    env_file: .env.prod
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/votingdb
+      SPRING_DATASOURCE_USERNAME: voting_user
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD}
+    depends_on:
+      - postgres
+      - auth-service
+      - election-service
+  frontend:
+    build: ./frontend/react-app
+    restart: always
+    ports:
+      - "80:80"
+    depends_on:
+      - auth-service
+      - vote-service
+
+  audit-service:
+    build: ./services/audit-service
+    restart: always
+    env_file: .env.prod
+    environment:
+      SPRING_DATA_MONGODB_URI: mongodb://mongo:27017/online_voting
+    depends_on:
+      - mongo
+
+volumes:
+  pgdata:
+  mongodata:

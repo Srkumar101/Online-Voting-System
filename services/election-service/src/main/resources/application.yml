@@ -1,0 +1,15 @@
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5432/electiondb
+    username: election_user
+    password: password
+  jpa:
+    hibernate:
+      ddl-auto: update
+server:
+  port: 8083
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info

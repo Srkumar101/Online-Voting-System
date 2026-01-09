@@ -1,0 +1,186 @@
+name: Build, Push, Terraform Deploy
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    env:
+      AWS_REGION: ${{ secrets.AWS_REGION }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v2
+        with:
+          terraform_version: 1.5.0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v2
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v2
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Login to ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v1
+
+      - name: Try download `images` artifact from latest build
+        id: fetch-images
+        run: |
+          set -e
+          sudo apt-get update -y && sudo apt-get install -y jq unzip
+          ARTIFACTS_JSON=$(curl -s -H "Authorization: token ${GITHUB_TOKEN}" "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/artifacts")
+          ARTIFACT_ID=$(echo "$ARTIFACTS_JSON" | jq -r '.artifacts[] | select(.name=="images") | .id' | head -n1)
+          if [ -n "$ARTIFACT_ID" ] && [ "$ARTIFACT_ID" != "null" ]; then
+            echo "Found images artifact id=$ARTIFACT_ID, downloading"
+            curl -L -H "Authorization: token ${GITHUB_TOKEN}" -o images.zip "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/artifacts/$ARTIFACT_ID/zip"
+            unzip -o images.zip
+            echo "images_found=true" >> $GITHUB_OUTPUT
+          else
+            echo "images_found=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Build and push images (if no artifact)
+        if: steps.fetch-images.outputs.images_found != 'true'
+        run: |
+          set -e
+          for svc in auth-service voter-service election-service vote-service fraud-service audit-service frontend; do
+            IMAGE_NAME=${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ secrets.AWS_REGION }}.amazonaws.com/online-voting/${svc}:$GITHUB_SHA
+            (cd services/$svc && ./mvnw -B -DskipTests package) || true
+            if [ "$svc" = "frontend" ]; then
+              (cd frontend/react-app && npm ci && npm run build)
+              docker build -t $IMAGE_NAME frontend/react-app
+            else
+              docker build -t $IMAGE_NAME services/$svc
+            fi
+            docker push $IMAGE_NAME
+            echo "IMAGE_${svc^^}=$IMAGE_NAME" >> $GITHUB_ENV
+          done
+
+      - name: Load downloaded images into env (if found)
+        if: steps.fetch-images.outputs.images_found == 'true'
+        run: |
+          set -e
+          # images.json should exist after unzip
+          if [ -f images.json ]; then
+            for key in $(jq -r 'keys[]' images.json); do
+              val=$(jq -r --arg k "$key" '.[$k]' images.json)
+              envname=IMAGE_$(echo $key | tr '[:lower:]-' '[:upper:]_')
+              echo "$envname=$val" >> $GITHUB_ENV
+            done
+          fi
+
+      - name: Terraform Init
+        working-directory: infra/terraform
+        run: |
+          set -e
+          if [ -n "${{ secrets.TF_BACKEND_S3_BUCKET }}" ]; then
+            terraform init -backend-config="bucket=${{ secrets.TF_BACKEND_S3_BUCKET }}" -backend-config="key=${{ secrets.TF_BACKEND_TFSTATE_KEY }}" -backend-config="region=${{ secrets.AWS_REGION }}" -backend-config="dynamodb_table=${{ secrets.TF_BACKEND_DDB_TABLE }}"
+          else
+            terraform init
+          fi
+
+      - name: Terraform Validate
+        working-directory: infra/terraform
+        run: terraform validate
+
+      - name: Terraform Plan
+        working-directory: infra/terraform
+        run: |
+          terraform plan -out=plan.tfplan
+
+      - name: Upload Terraform Plan
+        uses: actions/upload-artifact@v3
+        with:
+          name: terraform-plan
+          path: infra/terraform/plan.tfplan
+
+      - name: Upload Terraform Plan
+        uses: actions/upload-artifact@v3
+        with:
+          name: terraform-plan
+          path: infra/terraform/plan.tfplan
+
+      - name: Upload images.json (if built)
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: images
+          path: images.json
+
+      - name: Finish build-and-plan
+        run: echo "Build and plan complete. Waiting for manual approval to apply in production."
+
+  apply-and-deploy:
+    needs: build-and-deploy
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v2
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Download images artifact
+        uses: actions/download-artifact@v3
+        with:
+          name: images
+          path: ./
+        continue-on-error: true
+
+      - name: Download terraform plan artifact
+        uses: actions/download-artifact@v3
+        with:
+          name: terraform-plan
+          path: infra/terraform
+        continue-on-error: true
+
+      - name: Install jq
+        run: sudo apt-get update && sudo apt-get install -y jq
+
+      - name: Terraform Init
+        working-directory: infra/terraform
+        run: |
+          set -e
+          if [ -n "${{ secrets.TF_BACKEND_S3_BUCKET }}" ]; then
+            terraform init -backend-config="bucket=${{ secrets.TF_BACKEND_S3_BUCKET }}" -backend-config="key=${{ secrets.TF_BACKEND_TFSTATE_KEY }}" -backend-config="region=${{ secrets.AWS_REGION }}" -backend-config="dynamodb_table=${{ secrets.TF_BACKEND_DDB_TABLE }}"
+          else
+            terraform init
+          fi
+
+      - name: Apply Terraform with images (manual-approved)
+        working-directory: infra/terraform
+        run: |
+          set -e
+          if [ -f ../images.json ]; then
+            IMAGES=$(cat ../images.json)
+            terraform apply -auto-approve -var "images=$IMAGES"
+          else
+            terraform apply -auto-approve
+          fi
+
+      - name: Update ECS services with new task definitions
+        working-directory: infra/terraform
+        run: |
+          set -e
+          terraform output -json service_tasks > /tmp/service_tasks.json
+          for svc in auth-service voter-service election-service vote-service fraud-service audit-service frontend; do
+            TASK_ARN=$(jq -r --arg svc "$svc" '.[$svc] // empty' /tmp/service_tasks.json)
+            if [ -n "$TASK_ARN" ]; then
+              aws ecs update-service --cluster ${AWS_CLUSTER_NAME:-online-voting-ecs-cluster} --service ${svc} --task-definition "$TASK_ARN" --force-new-deployment || true
+            else
+              echo "No task ARN for $svc, skipping"
+            fi
+          done

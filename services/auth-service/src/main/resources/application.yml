@@ -1,0 +1,18 @@
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5432/authdb
+    username: auth_user
+    password: password
+  jpa:
+    hibernate:
+      ddl-auto: update
+server:
+  port: 8080
+jwt:
+  secret: ${JWT_SECRET:replace_this_with_env_secret_should_be_32_bytes_min}
+  expiration-ms: 900000
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
